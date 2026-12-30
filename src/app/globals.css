@@ -1,0 +1,101 @@
+@import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap");
+@import "tailwindcss";
+
+:root {
+  --bps-navy: #0f2942;
+  --bps-navy-deep: #091b2d;
+  --bps-blue: #005baa;
+  --bps-blue-hover: #004889;
+  --bps-green: #68b92e;
+  --bps-orange: #f7941d;
+  --canvas-bg: #f8fafc;
+  --paper-bg: #f5f2eb;
+  --surface-white: #ffffff;
+  --border-subtle: #e2e8f0;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+html {
+  background-color: var(--canvas-bg);
+  color: #0f172a;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  background-color: var(--canvas-bg);
+  color: #0f172a;
+  overflow-x: hidden;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Garis aksen tri-warna resmi BPS (Biru -> Hijau -> Oranye) */
+.bps-tricolor-bar {
+  background: linear-gradient(90deg, #005baa 0%, #68b92e 50%, #f7941d 100%);
+}
+
+@layer base {
+  table th:not(:last-child) {
+    border-right: 1px solid rgba(226, 232, 240, 0.85);
+  }
+
+  table td:not(:last-child) {
+    border-right: 1px solid #f1f5f9;
+  }
+}
+
+/* Panel navy resmi BPS Klaten dengan sentuhan halus motif Klaten */
+.bps-heritage-panel {
+  background-color: #0f2942;
+  background-image:
+    url("/patterns/klaten-dark.svg"),
+    radial-gradient(ellipse 75% 55% at 15% 15%, rgba(0, 91, 170, 0.32), transparent 70%),
+    radial-gradient(ellipse 60% 50% at 90% 90%, rgba(56, 189, 248, 0.14), transparent 70%),
+    linear-gradient(160deg, #0a1d30 0%, #0f2942 52%, #133454 100%);
+  background-size: 240px 240px, 100% 100%, 100% 100%, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+}
+
+.bps-paper-canvas {
+  background-color: var(--paper-bg);
+  background-image: url("/patterns/klaten-light.svg");
+  background-size: 260px 260px;
+  background-repeat: repeat;
+}
+
+.bps-light-canvas {
+  background-color: #f8fafc;
+  background-image:
+    url("/patterns/klaten-light.svg"),
+    radial-gradient(ellipse 70% 45% at 90% 5%, rgba(0, 91, 170, 0.045), transparent 70%);
+  background-size: 260px 260px, 100% 100%;
+  background-repeat: repeat, no-repeat;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
