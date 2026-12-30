@@ -16,7 +16,7 @@ import type {
 
 type DbRow = Record<string, unknown>;
 
-function useNeonBackend(): boolean {
+function isNeonBackendEnabled(): boolean {
   return isDatabaseConfigured();
 }
 
@@ -129,7 +129,7 @@ export async function verifyOpdAccess(
   const code = rawCode.trim().toUpperCase();
   if (!code) return null;
 
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const agency = store.agencies.find(
       (a) =>
@@ -269,7 +269,7 @@ export async function getPreviousYearSubmissionForPortal(
   const verified = await verifyOpdAccess(accessCode, slug);
   if (!verified) return null;
 
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const targetTable = store.tables.find(
       (t) => t.id === ddaTableId && t.opd_id === verified.agency.id
@@ -364,7 +364,7 @@ export async function saveTableSubmission(
     input.fileContentType ||
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     for (const s of store.submissions) {
       if (s.dda_table_id === input.dda_table_id) {
@@ -484,7 +484,7 @@ export async function saveTableSubmission(
 export async function listSubmissionsForTable(
   ddaTableId: string
 ): Promise<TableSubmission[]> {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     return store.submissions
       .filter((s) => s.dda_table_id === ddaTableId)
@@ -508,7 +508,7 @@ export async function getSubmissionDownloadInfo(submissionId: string): Promise<{
   buffer?: Uint8Array;
   contentType?: string;
 } | null> {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const sub = store.submissions.find((s) => s.id === submissionId);
     if (!sub) return null;
@@ -558,7 +558,7 @@ export async function getSubmissionDownloadInfo(submissionId: string): Promise<{
 // =============================================================================
 
 export async function getAdminOverview(requestedYearId?: string) {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const years = [...store.years].sort((a, b) => b.year - a.year);
     const activeYear =
@@ -727,7 +727,7 @@ export async function createDdaTable(input: {
   const pj = input.pj_cek_data?.trim() ?? "";
   const ket = input.keterangan?.trim() ?? "";
 
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     if (
       store.tables.some(
@@ -789,7 +789,7 @@ export async function createDdaTable(input: {
 }
 
 export async function deleteDdaTable(id: string): Promise<void> {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const idx = store.tables.findIndex((t) => t.id === id);
     if (idx === -1) throw new Error("Tabel DDA tidak ditemukan.");
@@ -822,7 +822,7 @@ export async function updateDdaTable(
     opd_id: string;
   }>
 ): Promise<DdaTable> {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const target = store.tables.find((t) => t.id === id);
     if (!target) throw new Error("Tabel DDA tidak ditemukan.");
@@ -879,7 +879,7 @@ export async function importMasterTables(
 ): Promise<{ imported: number; createdAgencies: number }> {
   if (rows.length === 0) return { imported: 0, createdAgencies: 0 };
 
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const yearObj = store.years.find((y) => y.id === yearId);
     const suffixYear = String(yearObj?.year ?? 2026).slice(-2);
@@ -1062,7 +1062,7 @@ export async function getComparisonContext(
   requestedBaseYearId?: string,
   requestedTargetYearId?: string
 ) {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const years = [...store.years].sort((a, b) => a.year - b.year);
     const agencyMap = new Map(store.agencies.map((a) => [a.id, a]));
@@ -1304,7 +1304,7 @@ export async function createDdaYear(input: {
   const cleanLabel =
     input.label || `Kabupaten Klaten Dalam Angka ${input.year}`;
 
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     if (store.years.some((y) => y.year === input.year)) {
       throw new Error(`Tahun DDA ${input.year} sudah terdaftar.`);
@@ -1403,7 +1403,7 @@ export async function createDdaYear(input: {
 }
 
 export async function setActiveDdaYear(id: string): Promise<DdaYear> {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const target = store.years.find((y) => y.id === id);
     if (!target) throw new Error("Tahun DDA tidak ditemukan.");
@@ -1434,7 +1434,7 @@ export async function createOpdAgency(input: {
   const baseSlug = slugify(cleanName) || `opd-${Date.now()}`;
   const requestedCode = input.access_code?.trim().toUpperCase() || "";
 
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     if (
       store.agencies.some(
@@ -1513,7 +1513,7 @@ export async function updateOpdAgency(
   }>,
   regenerateCode = false
 ): Promise<OpdAgency> {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const ag = store.agencies.find((a) => a.id === id);
     if (!ag) throw new Error("Dinas/OPD tidak ditemukan.");
@@ -1585,7 +1585,7 @@ export async function getTableMetaById(tableId: string): Promise<{
   agency: OpdAgency;
   year: DdaYear;
 } | null> {
-  if (!useNeonBackend()) {
+  if (!isNeonBackendEnabled()) {
     const store = getDemoStore();
     const table = store.tables.find((t) => t.id === tableId);
     if (!table) return null;
