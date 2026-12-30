@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getTableMetaById, saveTableSubmission } from "@/lib/repository";
-import { requireAdminSession } from "@/lib/supabase/server";
+import { requireAdminSession } from "@/lib/auth";
 import type { ParsedRow } from "@/types/dda";
 
 const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -17,15 +17,20 @@ import {
   Play,
   ShieldAlert,
 } from "lucide-react";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { useToast } from "@/components/ui/ToastProvider";
+
+interface AuthStatusResponse {
+  mode: "neon" | "demo";
+  dbReady: boolean;
+  authReady: boolean;
+  missingEnv: string[];
+}
 
 export default function AdminLoginPage() {
   const router = useRouter();
   const toast = useToast();
-  const supabaseReady = isSupabaseConfigured();
 
+  const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -33,13 +38,37 @@ export default function AdminLoginPage() {
   const [demoLoading, setDemoLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/status")
+      .then((res) => res.json() as Promise<AuthStatusResponse>)
+      .then((json) => {
+        if (active) setStatus(json);
+      })
+      .catch(() => {
+        if (active) {
+          setStatus({
+            mode: "demo",
+            dbReady: false,
+            authReady: false,
+            missingEnv: ["DATABASE_URL"],
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const neonReady = status?.mode === "neon";
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!supabaseReady) {
+    if (!neonReady) {
       setErrorMsg(
-        "Variabel Supabase (.env.local) belum diisi. Gunakan Mode Demo Lokal di bawah untuk menguji dashboard terlebih dahulu."
+        "Variabel DATABASE_URL Neon (.env.local) belum diisi. Gunakan Mode Demo Lokal di bawah untuk menguji dashboard terlebih dahulu."
       );
       return;
     }
@@ -51,28 +80,31 @@ export default function AdminLoginPage() {
 
     setSubmitting(true);
     try {
-      const supabase = createSupabaseBrowserClient();
-      if (!supabase) throw new Error("Konfigurasi Supabase belum aktif.");
-
-      const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), password }),
       });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
 
-      if (error) {
+      if (!res.ok || !data.ok) {
         setErrorMsg(
-          error.message === "Invalid login credentials"
-            ? "Email atau kata sandi Admin IPDS tidak sesuai."
-            : error.message
+          data.error || "Email atau kata sandi Admin IPDS tidak sesuai."
         );
         return;
       }
 
-      toast.success("Berhasil masuk", "Selamat datang di Dashboard SIM-DDA Klaten.");
+      toast.success(
+        "Berhasil masuk",
+        "Selamat datang di Dashboard SIM-DDA Klaten."
+      );
       router.replace("/admin");
       router.refresh();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal masuk ke akun.");
+    } catch {
+      setErrorMsg("Tidak dapat menghubungi server. Coba beberapa saat lagi.");
     } finally {
       setSubmitting(false);
     }
@@ -106,9 +138,10 @@ export default function AdminLoginPage() {
   };
 
   return (
-    <div className="grid min-h-dvh grid-cols-1 bg-white lg:grid-cols-12">
+    <div className="grid min-h-dvh grid-cols-1 bg-[#F8FAFC] lg:grid-cols-12">
       {/* Garis tri-warna resmi BPS */}
       <div className="bps-tricolor-bar fixed top-0 right-0 left-0 z-50 h-[3px]" />
+
       {/* Panel Kiri Identitas BPS Klaten */}
       <section className="bps-heritage-panel relative flex flex-col justify-between px-6 py-10 text-white sm:px-10 lg:col-span-5 lg:px-12 lg:py-12">
         <div className="flex items-center justify-between">
@@ -124,7 +157,9 @@ export default function AdminLoginPage() {
               <p className="text-sm font-bold tracking-tight text-white">
                 Badan Pusat Statistik
               </p>
-              <p className="text-xs text-sky-200/85">Kabupaten Klaten &middot; IPDS</p>
+              <p className="text-xs text-sky-200/85">
+                Kabupaten Klaten &middot; IPDS
+              </p>
             </div>
           </div>
           <Link
@@ -156,8 +191,8 @@ export default function AdminLoginPage() {
                   Monitoring &amp; Pengecekan FGD Inline
                 </p>
                 <p className="text-xs text-slate-300">
-                  Pantau status InDesign, SIMDASI, pembagian PJ, dan hasil desk FGD
-                  dalam satu tabel ringkas.
+                  Pantau status InDesign, SIMDASI, pembagian PJ, dan hasil desk
+                  FGD dalam satu tabel ringkas.
                 </p>
               </div>
             </div>
@@ -182,8 +217,8 @@ export default function AdminLoginPage() {
                   Akses Portal Dinas Tanpa Password (Pola B)
                 </p>
                 <p className="text-xs text-slate-300">
-                  Setiap dinas mendapat kode singkat &amp; link unik yang aman
-                  dengan RLS ketat di sisi server.
+                  Setiap dinas mendapat kode singkat &amp; link unik yang
+                  divalidasi ketat di sisi server.
                 </p>
               </div>
             </div>
@@ -192,13 +227,13 @@ export default function AdminLoginPage() {
 
         <div className="flex items-center justify-between border-t border-white/10 pt-5 text-xs text-slate-300/80">
           <span>Bagian IPDS BPS Klaten</span>
-          <span>Supabase Auth &amp; RLS</span>
+          <span>Neon PostgreSQL &amp; JWT Auth</span>
         </div>
       </section>
 
       {/* Panel Kanan Form Login */}
-      <section className="flex items-center justify-center bg-white px-4 py-10 sm:px-8 lg:col-span-7">
-        <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+      <section className="flex items-center justify-center px-4 py-10 sm:px-8 lg:col-span-7">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
           <div className="mb-6">
             <h2 className="text-xl font-bold tracking-tight text-slate-900">
               Masuk Admin IPDS
@@ -212,6 +247,19 @@ export default function AdminLoginPage() {
             <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs leading-relaxed text-red-700">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {status?.mode === "neon" && !status.authReady && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950">
+              <p className="font-bold">Konfigurasi Auth belum lengkap:</p>
+              <p className="mt-1">
+                Tambahkan variabel{" "}
+                <strong className="font-mono-code">
+                  {status.missingEnv.join(", ")}
+                </strong>{" "}
+                di Environment Variables (.env.local / Vercel).
+              </p>
             </div>
           )}
 
@@ -272,7 +320,7 @@ export default function AdminLoginPage() {
 
             <button
               type="submit"
-              disabled={submitting || !supabaseReady}
+              disabled={submitting || !neonReady}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#005BAA] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#004889] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? (
@@ -289,18 +337,18 @@ export default function AdminLoginPage() {
             </button>
           </form>
 
-          {!supabaseReady && (
+          {status && !neonReady && (
             <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50/80 p-4">
               <div className="mb-3 flex items-start gap-2.5">
                 <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-amber-500" />
                 <div>
                   <p className="text-xs font-bold text-amber-950">
-                    Koneksi Supabase (.env.local) belum diaktifkan
+                    Koneksi Neon PostgreSQL (.env.local) belum diaktifkan
                   </p>
                   <p className="mt-0.5 text-xs leading-relaxed text-amber-900/85">
                     Anda tetap dapat menguji seluruh 3 tab Dashboard IPDS &amp;
                     mesin komparasi YoY menggunakan data seed lokal sebelum
-                    menghubungkan Supabase.
+                    menghubungkan Neon.
                   </p>
                 </div>
               </div>

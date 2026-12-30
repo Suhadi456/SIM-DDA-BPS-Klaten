@@ -1,6 +1,6 @@
 -- =============================================================================
--- SEED DATA CONTOH REALISTIS — SIM-DDA KLATEN
--- Jalankan setelah supabase/schema.sql di Supabase SQL Editor.
+-- SEED DATA CONTOH REALISTIS — SIM-DDA KLATEN (NEON POSTGRESQL)
+-- Jalankan setelah db/schema.sql di Neon SQL Editor.
 -- Skrip ini idempoten (aman dijalankan ulang tanpa duplikasi).
 -- =============================================================================
 
@@ -51,9 +51,6 @@ ON CONFLICT (year_id, no_tabel) DO NOTHING;
 
 -- 5. SEED SUBMISSIONS NYATA UNTUK DEMO KOMPARASI YoY
 -- A. Tabel 2.5.1 (BPN) Tahun 2025 vs 2026
---    Mendemonstrasikan pencocokan "Prambanan" <-> "01 Prambanan",
---    kolom dwibahasa "Hak Milik" <-> "Hak Milik/ Owns Right",
---    deteksi lonjakan ekstrem (>30%), serta data kosong (MISSING_DATA).
 INSERT INTO public.table_submissions (
   id, dda_table_id, year_id, opd_id, pic_name, pic_whatsapp,
   file_name, sheet_name, storage_path, row_key_column,
@@ -111,7 +108,6 @@ INSERT INTO public.table_submissions (
 ),
 
 -- B. Tabel 1.2.1 (Curah Hujan PUPR) Per Bulan Tahun 2025 vs 2026
---    Mendemonstrasikan pencocokan "Januari" <-> "Januari/January" dan anomali musiman
 (
   '44444444-4444-4444-8444-202500000121',
   '33333333-3333-4333-8333-202500000003',

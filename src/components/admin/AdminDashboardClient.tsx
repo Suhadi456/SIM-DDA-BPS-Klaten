@@ -12,7 +12,6 @@ import {
   LogOut,
   RefreshCw,
 } from "lucide-react";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import MonitoringTab from "@/components/admin/MonitoringTab";
 import CompareYoYTab from "@/components/admin/CompareYoYTab";
 import ManageTab from "@/components/admin/ManageTab";
@@ -22,7 +21,7 @@ import type { DdaTable, DdaYear, OpdAgency } from "@/types/dda";
 type AdminTabId = "monitoring" | "compare" | "manage";
 
 interface OverviewPayload {
-  mode: "supabase" | "demo";
+  mode: "neon" | "demo";
   adminEmail: string | null;
   years: DdaYear[];
   selectedYear: DdaYear | null;
@@ -84,16 +83,7 @@ export default function AdminDashboardClient() {
   }, [loadOverview]);
 
   const handleLogout = async () => {
-    const supabase = createSupabaseBrowserClient();
-    if (supabase) {
-      await supabase.auth.signOut();
-    } else {
-      await fetch("/api/auth/demo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "logout" }),
-      });
-    }
+    await fetch("/api/auth/logout", { method: "POST" });
     toast.info("Anda telah keluar dari Admin IPDS.");
     router.replace("/admin/login");
     router.refresh();
@@ -138,20 +128,20 @@ export default function AdminDashboardClient() {
                 {data && (
                   <span
                     className={`hidden items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold sm:inline-flex ${
-                      data.mode === "supabase"
+                      data.mode === "neon"
                         ? "bg-emerald-500/20 text-emerald-200"
                         : "bg-amber-500/20 text-amber-200"
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        data.mode === "supabase"
+                        data.mode === "neon"
                           ? "bg-emerald-400"
                           : "bg-amber-400"
                       }`}
                     />
-                    {data.mode === "supabase"
-                      ? "Supabase Live"
+                    {data.mode === "neon"
+                      ? "Neon Live"
                       : "Mode Demo Lokal"}
                   </span>
                 )}

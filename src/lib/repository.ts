@@ -1,15 +1,7 @@
 import { randomUUID } from "crypto";
 import { generateAccessCode, slugify } from "@/lib/constants";
+import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { getDemoStore } from "@/lib/demo-store";
-import {
-  STORAGE_BUCKET,
-  isSupabaseAdminConfigured,
-  isSupabaseConfigured,
-} from "@/lib/supabase/config";
-import {
-  createSupabaseAdminClient,
-  createSupabaseServerClient,
-} from "@/lib/supabase/server";
 import type {
   DdaTable,
   DdaYear,
@@ -22,30 +14,91 @@ import type {
   TableSubmission,
 } from "@/types/dda";
 
-function useSupabaseBackend(): boolean {
-  return isSupabaseConfigured();
+type DbRow = Record<string, unknown>;
+
+function useNeonBackend(): boolean {
+  return isDatabaseConfigured();
 }
 
-async function getAdminDbClient() {
-  if (isSupabaseAdminConfigured()) {
-    const admin = createSupabaseAdminClient();
-    if (admin) return admin;
-  }
-  const ssr = await createSupabaseServerClient();
-  if (!ssr) {
-    throw new Error("Klien Supabase belum terkonfigurasi.");
-  }
-  return ssr;
+function toIso(val: unknown): string {
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === "string") return val;
+  return new Date().toISOString();
 }
 
-function getServiceRoleClientStrict() {
-  const admin = createSupabaseAdminClient();
-  if (!admin) {
-    throw new Error(
-      "SUPABASE_SERVICE_ROLE_KEY belum diatur di environment server (.env.local / Vercel)."
-    );
+function parseJsonArray<T>(val: unknown): T[] {
+  if (Array.isArray(val)) return val as T[];
+  if (typeof val === "string") {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
   }
-  return admin;
+  return [];
+}
+
+function mapYear(row: DbRow): DdaYear {
+  return {
+    id: String(row.id),
+    year: Number(row.year),
+    label: String(row.label ?? ""),
+    is_active: Boolean(row.is_active),
+    created_at: toIso(row.created_at),
+  };
+}
+
+function mapAgency(row: DbRow): OpdAgency {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ""),
+    slug: String(row.slug ?? ""),
+    access_code: String(row.access_code ?? ""),
+    pic_name: String(row.pic_name ?? ""),
+    pic_whatsapp: String(row.pic_whatsapp ?? ""),
+    is_active: Boolean(row.is_active),
+    created_at: toIso(row.created_at),
+  };
+}
+
+function mapTable(row: DbRow): DdaTable {
+  return {
+    id: String(row.id),
+    year_id: String(row.year_id),
+    opd_id: String(row.opd_id),
+    no_tabel: String(row.no_tabel ?? ""),
+    bab: Number(row.bab ?? 1),
+    judul: String(row.judul ?? ""),
+    is_wajib: Boolean(row.is_wajib),
+    sifat: (row.sifat as TableSifat) ?? "Desentralisasi",
+    status_indesign: (row.status_indesign as IndesignStatus) ?? "Belum Dientri",
+    status_simdasi: (row.status_simdasi as SimdasiStatus) ?? "Belum Dientri",
+    pj_cek_data: String(row.pj_cek_data ?? ""),
+    hasil_pengecekan: String(row.hasil_pengecekan ?? ""),
+    hasil_desk_fgd: String(row.hasil_desk_fgd ?? ""),
+    keterangan: String(row.keterangan ?? ""),
+    updated_at: toIso(row.updated_at),
+  };
+}
+
+function mapSubmission(row: DbRow): TableSubmission {
+  return {
+    id: String(row.id),
+    dda_table_id: String(row.dda_table_id),
+    year_id: String(row.year_id),
+    opd_id: String(row.opd_id),
+    pic_name: String(row.pic_name ?? ""),
+    pic_whatsapp: String(row.pic_whatsapp ?? ""),
+    file_name: String(row.file_name ?? ""),
+    sheet_name: String(row.sheet_name ?? ""),
+    storage_path: String(row.storage_path ?? ""),
+    row_key_column: String(row.row_key_column ?? ""),
+    parsed_headers: parseJsonArray<string>(row.parsed_headers),
+    parsed_rows: parseJsonArray<ParsedRow>(row.parsed_rows),
+    is_active_version: Boolean(row.is_active_version),
+    uploaded_at: toIso(row.uploaded_at),
+  };
 }
 
 function sortByNoTabel(a: { no_tabel: string }, b: { no_tabel: string }): number {
@@ -76,7 +129,7 @@ export async function verifyOpdAccess(
   const code = rawCode.trim().toUpperCase();
   if (!code) return null;
 
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const agency = store.agencies.find(
       (a) =>
@@ -126,27 +179,28 @@ export async function verifyOpdAccess(
     return { agency, years, selectedYear, tables };
   }
 
-  const supabase = getServiceRoleClientStrict();
+  const sql = getDb();
 
-  let agencyQuery = supabase
-    .from("opd_agencies")
-    .select("*")
-    .ilike("access_code", code)
-    .eq("is_active", true);
+  const agencyRows = slug
+    ? ((await sql`
+        SELECT * FROM public.opd_agencies
+        WHERE UPPER(access_code) = ${code} AND slug = ${slug} AND is_active = TRUE
+        LIMIT 1
+      `) as DbRow[])
+    : ((await sql`
+        SELECT * FROM public.opd_agencies
+        WHERE UPPER(access_code) = ${code} AND is_active = TRUE
+        LIMIT 1
+      `) as DbRow[]);
 
-  if (slug) {
-    agencyQuery = agencyQuery.eq("slug", slug);
-  }
+  if (agencyRows.length === 0) return null;
+  const agency = mapAgency(agencyRows[0]);
 
-  const { data: agency, error: agencyErr } = await agencyQuery.maybeSingle();
-  if (agencyErr || !agency) return null;
+  const yearsRows = (await sql`
+    SELECT * FROM public.dda_years ORDER BY year DESC
+  `) as DbRow[];
+  const years = yearsRows.map(mapYear);
 
-  const { data: yearsData } = await supabase
-    .from("dda_years")
-    .select("*")
-    .order("year", { ascending: false });
-
-  const years = (yearsData ?? []) as DdaYear[];
   const selectedYear =
     (yearId ? years.find((y) => y.id === yearId) : null) ??
     years.find((y) => y.is_active) ??
@@ -154,52 +208,52 @@ export async function verifyOpdAccess(
     null;
 
   if (!selectedYear) {
-    return { agency: agency as OpdAgency, years, selectedYear: null, tables: [] };
+    return { agency, years, selectedYear: null, tables: [] };
   }
 
-  const { data: tablesData } = await supabase
-    .from("dda_tables")
-    .select("*")
-    .eq("opd_id", agency.id)
-    .eq("year_id", selectedYear.id);
+  const [tablesRows, subsRows] = await Promise.all([
+    sql`
+      SELECT * FROM public.dda_tables
+      WHERE opd_id = ${agency.id}::uuid AND year_id = ${selectedYear.id}::uuid
+    ` as Promise<DbRow[]>,
+    sql`
+      SELECT id, dda_table_id, file_name, sheet_name, pic_name, pic_whatsapp, uploaded_at
+      FROM public.table_submissions
+      WHERE opd_id = ${agency.id}::uuid
+        AND year_id = ${selectedYear.id}::uuid
+        AND is_active_version = TRUE
+    ` as Promise<DbRow[]>,
+  ]);
 
-  const rawTables = ((tablesData ?? []) as DdaTable[]).sort(sortByNoTabel);
-  const tableIds = rawTables.map((t) => t.id);
-
-  const subMap = new Map<string, TableSubmission>();
-  if (tableIds.length > 0) {
-    const { data: subsData } = await supabase
-      .from("table_submissions")
-      .select("id, dda_table_id, file_name, sheet_name, pic_name, pic_whatsapp, uploaded_at")
-      .in("dda_table_id", tableIds)
-      .eq("is_active_version", true);
-
-    for (const s of (subsData ?? []) as TableSubmission[]) {
-      subMap.set(s.dda_table_id, s);
-    }
+  const subMap = new Map<string, DbRow>();
+  for (const s of subsRows) {
+    subMap.set(String(s.dda_table_id), s);
   }
 
-  const tables: DdaTable[] = rawTables.map((t) => {
-    const sub = subMap.get(t.id) ?? null;
-    return {
-      ...t,
-      opd_name: agency.name,
-      opd_slug: agency.slug,
-      has_submission: Boolean(sub),
-      latest_submission: sub
-        ? {
-            id: sub.id,
-            file_name: sub.file_name,
-            sheet_name: sub.sheet_name,
-            pic_name: sub.pic_name,
-            pic_whatsapp: sub.pic_whatsapp,
-            uploaded_at: sub.uploaded_at,
-          }
-        : null,
-    };
-  });
+  const tables: DdaTable[] = tablesRows
+    .map(mapTable)
+    .sort(sortByNoTabel)
+    .map((t) => {
+      const sub = subMap.get(t.id) ?? null;
+      return {
+        ...t,
+        opd_name: agency.name,
+        opd_slug: agency.slug,
+        has_submission: Boolean(sub),
+        latest_submission: sub
+          ? {
+              id: String(sub.id),
+              file_name: String(sub.file_name ?? ""),
+              sheet_name: String(sub.sheet_name ?? ""),
+              pic_name: String(sub.pic_name ?? ""),
+              pic_whatsapp: String(sub.pic_whatsapp ?? ""),
+              uploaded_at: toIso(sub.uploaded_at),
+            }
+          : null,
+      };
+    });
 
-  return { agency: agency as OpdAgency, years, selectedYear, tables };
+  return { agency, years, selectedYear, tables };
 }
 
 export async function getPreviousYearSubmissionForPortal(
@@ -215,7 +269,7 @@ export async function getPreviousYearSubmissionForPortal(
   const verified = await verifyOpdAccess(accessCode, slug);
   if (!verified) return null;
 
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const targetTable = store.tables.find(
       (t) => t.id === ddaTableId && t.opd_id === verified.agency.id
@@ -249,52 +303,38 @@ export async function getPreviousYearSubmissionForPortal(
     return null;
   }
 
-  const supabase = getServiceRoleClientStrict();
-  const { data: targetTable } = await supabase
-    .from("dda_tables")
-    .select("*")
-    .eq("id", ddaTableId)
-    .eq("opd_id", verified.agency.id)
-    .maybeSingle();
+  const sql = getDb();
+  const targetRows = (await sql`
+    SELECT * FROM public.dda_tables
+    WHERE id = ${ddaTableId}::uuid AND opd_id = ${verified.agency.id}::uuid
+    LIMIT 1
+  `) as DbRow[];
+  if (targetRows.length === 0) return null;
 
-  if (!targetTable) return null;
-
+  const targetTable = mapTable(targetRows[0]);
   const targetYearObj = verified.years.find((y) => y.id === targetTable.year_id);
   if (!targetYearObj) return null;
 
-  const prevYears = verified.years
-    .filter((y) => y.year < targetYearObj.year)
-    .sort((a, b) => b.year - a.year);
+  const prevRows = (await sql`
+    SELECT s.*, y.year AS base_year
+    FROM public.table_submissions s
+    JOIN public.dda_tables t ON t.id = s.dda_table_id
+    JOIN public.dda_years y ON y.id = t.year_id
+    WHERE t.no_tabel = ${targetTable.no_tabel}
+      AND y.year < ${targetYearObj.year}
+      AND s.is_active_version = TRUE
+    ORDER BY y.year DESC, s.uploaded_at DESC
+    LIMIT 1
+  `) as DbRow[];
 
-  for (const py of prevYears) {
-    const { data: prevTable } = await supabase
-      .from("dda_tables")
-      .select("id")
-      .eq("year_id", py.id)
-      .eq("no_tabel", targetTable.no_tabel)
-      .maybeSingle();
+  if (prevRows.length === 0) return null;
 
-    if (!prevTable) continue;
-
-    const { data: sub } = await supabase
-      .from("table_submissions")
-      .select("*")
-      .eq("dda_table_id", prevTable.id)
-      .eq("is_active_version", true)
-      .order("uploaded_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (sub) {
-      return {
-        baseYear: py.year,
-        targetYear: targetYearObj.year,
-        noTabel: targetTable.no_tabel,
-        baseSubmission: sub as TableSubmission,
-      };
-    }
-  }
-  return null;
+  return {
+    baseYear: Number(prevRows[0].base_year),
+    targetYear: targetYearObj.year,
+    noTabel: targetTable.no_tabel,
+    baseSubmission: mapSubmission(prevRows[0]),
+  };
 }
 
 export interface SaveSubmissionInput {
@@ -319,9 +359,12 @@ export async function saveTableSubmission(
 ): Promise<{ submission: TableSubmission; storageWarning?: string }> {
   const safeFileName = input.file_name.replace(/[^a-zA-Z0-9._-]/g, "_");
   const timestamp = Date.now();
-  const storagePath = `${input.year_number}/${input.opd_slug}/${timestamp}_${safeFileName}`;
+  const storagePath = `db/${input.year_number}/${input.opd_slug}/${timestamp}_${safeFileName}`;
+  const mimeType =
+    input.fileContentType ||
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     for (const s of store.submissions) {
       if (s.dda_table_id === input.dda_table_id) {
@@ -349,13 +392,10 @@ export async function saveTableSubmission(
     if (input.fileBuffer && input.fileBuffer.byteLength > 0) {
       store.fileBuffers[created.id] = {
         buffer: input.fileBuffer,
-        contentType:
-          input.fileContentType ||
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        contentType: mimeType,
       };
     }
 
-    // Update PIC dinas jika diisi
     const ag = store.agencies.find((a) => a.id === input.opd_id);
     if (ag) {
       if (input.pic_name) ag.pic_name = input.pic_name;
@@ -365,73 +405,86 @@ export async function saveTableSubmission(
     return { submission: created };
   }
 
-  const supabase = getServiceRoleClientStrict();
+  const sql = getDb();
+  const submissionId = randomUUID();
+  const headersJson = JSON.stringify(input.parsed_headers);
+  const rowsJson = JSON.stringify(input.parsed_rows);
+  const hasFile = Boolean(input.fileBuffer && input.fileBuffer.byteLength > 0);
+  const fileBase64 = hasFile
+    ? Buffer.from(input.fileBuffer!).toString("base64")
+    : "";
 
-  // 1. Unggah file fisik ke Supabase Storage bucket dda-uploads (jika ada fileBuffer)
-  let savedStoragePath = storagePath;
-  let storageWarning: string | undefined;
-  if (input.fileBuffer && input.fileBuffer.byteLength > 0) {
-    const { error: uploadErr } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .upload(storagePath, input.fileBuffer, {
-        contentType:
-          input.fileContentType ||
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        upsert: true,
-      });
+  const txQueries = [
+    sql`
+      UPDATE public.table_submissions
+      SET is_active_version = FALSE
+      WHERE dda_table_id = ${input.dda_table_id}::uuid
+        AND is_active_version = TRUE
+    `,
+    sql`
+      INSERT INTO public.table_submissions (
+        id, dda_table_id, year_id, opd_id, pic_name, pic_whatsapp,
+        file_name, sheet_name, storage_path, row_key_column,
+        parsed_headers, parsed_rows, is_active_version
+      )
+      VALUES (
+        ${submissionId}::uuid,
+        ${input.dda_table_id}::uuid,
+        ${input.year_id}::uuid,
+        ${input.opd_id}::uuid,
+        ${input.pic_name},
+        ${input.pic_whatsapp},
+        ${input.file_name},
+        ${input.sheet_name},
+        ${hasFile ? storagePath : ""},
+        ${input.row_key_column},
+        ${headersJson}::jsonb,
+        ${rowsJson}::jsonb,
+        TRUE
+      )
+      RETURNING *
+    `,
+  ];
 
-    if (uploadErr) {
-      savedStoragePath = "";
-      storageWarning = `Data angka berhasil tersimpan ke database, namun arsip file fisik ke Storage (${STORAGE_BUCKET}) gagal: ${uploadErr.message}`;
-    }
+  if (hasFile) {
+    txQueries.push(sql`
+      INSERT INTO public.submission_files (submission_id, mime_type, file_size, file_bytes)
+      VALUES (
+        ${submissionId}::uuid,
+        ${mimeType},
+        ${input.fileBuffer!.byteLength},
+        decode(${fileBase64}, 'base64')
+      )
+      ON CONFLICT (submission_id) DO UPDATE SET
+        mime_type = EXCLUDED.mime_type,
+        file_size = EXCLUDED.file_size,
+        file_bytes = EXCLUDED.file_bytes
+    `);
   }
 
-  // 2. Nonaktifkan versi unggahan sebelumnya untuk tabel ini
-  await supabase
-    .from("table_submissions")
-    .update({ is_active_version: false })
-    .eq("dda_table_id", input.dda_table_id)
-    .eq("is_active_version", true);
-
-  // 3. Simpan versi aktif terbaru
-  const { data: inserted, error: insertErr } = await supabase
-    .from("table_submissions")
-    .insert({
-      dda_table_id: input.dda_table_id,
-      year_id: input.year_id,
-      opd_id: input.opd_id,
-      pic_name: input.pic_name,
-      pic_whatsapp: input.pic_whatsapp,
-      file_name: input.file_name,
-      sheet_name: input.sheet_name,
-      storage_path: savedStoragePath,
-      row_key_column: input.row_key_column,
-      parsed_headers: input.parsed_headers,
-      parsed_rows: input.parsed_rows,
-      is_active_version: true,
-    })
-    .select("*")
-    .single();
-
-  if (insertErr || !inserted) {
-    throw new Error(insertErr?.message || "Gagal menyimpan data unggahan ke database.");
-  }
-
-  // Perbarui PIC dinas jika diisi
   if (input.pic_name || input.pic_whatsapp) {
-    const patch: Record<string, string> = {};
-    if (input.pic_name) patch.pic_name = input.pic_name;
-    if (input.pic_whatsapp) patch.pic_whatsapp = input.pic_whatsapp;
-    await supabase.from("opd_agencies").update(patch).eq("id", input.opd_id);
+    txQueries.push(sql`
+      UPDATE public.opd_agencies
+      SET
+        pic_name = COALESCE(NULLIF(${input.pic_name}, ''), pic_name),
+        pic_whatsapp = COALESCE(NULLIF(${input.pic_whatsapp}, ''), pic_whatsapp)
+      WHERE id = ${input.opd_id}::uuid
+    `);
   }
 
-  return { submission: inserted as TableSubmission, storageWarning };
+  const results = (await sql.transaction(txQueries)) as DbRow[][];
+  const insertedRow = results[1]?.[0];
+  if (!insertedRow) {
+    throw new Error("Gagal menyimpan data unggahan ke Neon PostgreSQL.");
+  }
+
+  return { submission: mapSubmission(insertedRow) };
 }
 
 export async function listSubmissionsForTable(
   ddaTableId: string
 ): Promise<TableSubmission[]> {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     return store.submissions
       .filter((s) => s.dda_table_id === ddaTableId)
@@ -441,24 +494,21 @@ export async function listSubmissionsForTable(
       );
   }
 
-  const supabase = await getAdminDbClient();
-  const { data, error } = await supabase
-    .from("table_submissions")
-    .select("*")
-    .eq("dda_table_id", ddaTableId)
-    .order("uploaded_at", { ascending: false });
-
-  if (error) throw new Error(error.message);
-  return (data ?? []) as TableSubmission[];
+  const sql = getDb();
+  const rows = (await sql`
+    SELECT * FROM public.table_submissions
+    WHERE dda_table_id = ${ddaTableId}::uuid
+    ORDER BY uploaded_at DESC
+  `) as DbRow[];
+  return rows.map(mapSubmission);
 }
 
 export async function getSubmissionDownloadInfo(submissionId: string): Promise<{
   submission: TableSubmission;
-  signedUrl?: string;
   buffer?: Uint8Array;
   contentType?: string;
 } | null> {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const sub = store.submissions.find((s) => s.id === submissionId);
     if (!sub) return null;
@@ -470,29 +520,34 @@ export async function getSubmissionDownloadInfo(submissionId: string): Promise<{
     };
   }
 
-  const supabase = await getAdminDbClient();
-  const { data: sub } = await supabase
-    .from("table_submissions")
-    .select("*")
-    .eq("id", submissionId)
-    .maybeSingle();
+  const sql = getDb();
+  const [subRows, fileRows] = await Promise.all([
+    sql`
+      SELECT * FROM public.table_submissions
+      WHERE id = ${submissionId}::uuid
+      LIMIT 1
+    ` as Promise<DbRow[]>,
+    sql`
+      SELECT mime_type, encode(file_bytes, 'base64') AS file_base64
+      FROM public.submission_files
+      WHERE submission_id = ${submissionId}::uuid
+      LIMIT 1
+    ` as Promise<DbRow[]>,
+  ]);
 
-  if (!sub) return null;
-  const submission = sub as TableSubmission;
+  if (subRows.length === 0) return null;
+  const submission = mapSubmission(subRows[0]);
 
-  if (
-    submission.storage_path &&
-    !submission.storage_path.startsWith("seed/") &&
-    !submission.storage_path.startsWith("pending-storage/")
-  ) {
-    const { data: signed } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .createSignedUrl(submission.storage_path, 60, {
-        download: submission.file_name,
-      });
-    if (signed?.signedUrl) {
-      return { submission, signedUrl: signed.signedUrl };
-    }
+  if (fileRows.length > 0 && typeof fileRows[0].file_base64 === "string") {
+    const buf = Buffer.from(fileRows[0].file_base64, "base64");
+    return {
+      submission,
+      buffer: new Uint8Array(buf),
+      contentType: String(
+        fileRows[0].mime_type ||
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      ),
+    };
   }
 
   return { submission };
@@ -503,7 +558,7 @@ export async function getSubmissionDownloadInfo(submissionId: string): Promise<{
 // =============================================================================
 
 export async function getAdminOverview(requestedYearId?: string) {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const years = [...store.years].sort((a, b) => b.year - a.year);
     const activeYear =
@@ -551,15 +606,15 @@ export async function getAdminOverview(requestedYearId?: string) {
     };
   }
 
-  const supabase = await getAdminDbClient();
+  const sql = getDb();
 
-  const [{ data: yearsData }, { data: agenciesData }] = await Promise.all([
-    supabase.from("dda_years").select("*").order("year", { ascending: false }),
-    supabase.from("opd_agencies").select("*").order("name", { ascending: true }),
+  const [yearsRows, agenciesRows] = await Promise.all([
+    sql`SELECT * FROM public.dda_years ORDER BY year DESC` as Promise<DbRow[]>,
+    sql`SELECT * FROM public.opd_agencies ORDER BY name ASC` as Promise<DbRow[]>,
   ]);
 
-  const years = (yearsData ?? []) as DdaYear[];
-  const agencies = (agenciesData ?? []) as OpdAgency[];
+  const years = yearsRows.map(mapYear);
+  const agencies = agenciesRows.map(mapAgency);
   const agencyMap = new Map(agencies.map((a) => [a.id, a]));
 
   const selectedYear =
@@ -570,7 +625,7 @@ export async function getAdminOverview(requestedYearId?: string) {
 
   if (!selectedYear) {
     return {
-      mode: "supabase" as const,
+      mode: "neon" as const,
       years,
       selectedYear: null,
       agencies,
@@ -579,21 +634,25 @@ export async function getAdminOverview(requestedYearId?: string) {
     };
   }
 
-  const [{ data: tablesData }, { data: subsData }] = await Promise.all([
-    supabase.from("dda_tables").select("*").eq("year_id", selectedYear.id),
-    supabase
-      .from("table_submissions")
-      .select("id, dda_table_id, file_name, sheet_name, pic_name, pic_whatsapp, uploaded_at")
-      .eq("year_id", selectedYear.id)
-      .eq("is_active_version", true),
+  const [tablesRows, subsRows] = await Promise.all([
+    sql`
+      SELECT * FROM public.dda_tables
+      WHERE year_id = ${selectedYear.id}::uuid
+    ` as Promise<DbRow[]>,
+    sql`
+      SELECT id, dda_table_id, file_name, sheet_name, pic_name, pic_whatsapp, uploaded_at
+      FROM public.table_submissions
+      WHERE year_id = ${selectedYear.id}::uuid AND is_active_version = TRUE
+    ` as Promise<DbRow[]>,
   ]);
 
-  const subMap = new Map<string, TableSubmission>();
-  for (const s of (subsData ?? []) as TableSubmission[]) {
-    subMap.set(s.dda_table_id, s);
+  const subMap = new Map<string, DbRow>();
+  for (const s of subsRows) {
+    subMap.set(String(s.dda_table_id), s);
   }
 
-  const tables: DdaTable[] = ((tablesData ?? []) as DdaTable[])
+  const tables: DdaTable[] = tablesRows
+    .map(mapTable)
     .sort(sortByNoTabel)
     .map((t) => {
       const ag = agencyMap.get(t.opd_id);
@@ -605,19 +664,19 @@ export async function getAdminOverview(requestedYearId?: string) {
         has_submission: Boolean(sub),
         latest_submission: sub
           ? {
-              id: sub.id,
-              file_name: sub.file_name,
-              sheet_name: sub.sheet_name,
-              pic_name: sub.pic_name,
-              pic_whatsapp: sub.pic_whatsapp,
-              uploaded_at: sub.uploaded_at,
+              id: String(sub.id),
+              file_name: String(sub.file_name ?? ""),
+              sheet_name: String(sub.sheet_name ?? ""),
+              pic_name: String(sub.pic_name ?? ""),
+              pic_whatsapp: String(sub.pic_whatsapp ?? ""),
+              uploaded_at: toIso(sub.uploaded_at),
             }
           : null,
       };
     });
 
   return {
-    mode: "supabase" as const,
+    mode: "neon" as const,
     years,
     selectedYear,
     agencies,
@@ -663,7 +722,12 @@ export async function createDdaTable(input: {
     throw new Error("Nomor tabel dan judul tabel wajib diisi.");
   }
 
-  if (!useSupabaseBackend()) {
+  const safeBab = Math.min(13, Math.max(1, input.bab));
+  const safeSifat: TableSifat = input.sifat ?? "Desentralisasi";
+  const pj = input.pj_cek_data?.trim() ?? "";
+  const ket = input.keterangan?.trim() ?? "";
+
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     if (
       store.tables.some(
@@ -677,51 +741,55 @@ export async function createDdaTable(input: {
       year_id: input.year_id,
       opd_id: input.opd_id,
       no_tabel: noTabel,
-      bab: Math.min(13, Math.max(1, input.bab)),
+      bab: safeBab,
       judul,
       is_wajib: Boolean(input.is_wajib),
-      sifat: input.sifat ?? "Desentralisasi",
+      sifat: safeSifat,
       status_indesign: "Belum Dientri",
       status_simdasi: "Belum Dientri",
-      pj_cek_data: input.pj_cek_data?.trim() ?? "",
+      pj_cek_data: pj,
       hasil_pengecekan: "",
       hasil_desk_fgd: "",
-      keterangan: input.keterangan?.trim() ?? "",
+      keterangan: ket,
       updated_at: new Date().toISOString(),
     };
     store.tables.push(created);
     return created;
   }
 
-  const supabase = await getAdminDbClient();
-  const { data, error } = await supabase
-    .from("dda_tables")
-    .insert({
-      year_id: input.year_id,
-      opd_id: input.opd_id,
-      no_tabel: noTabel,
-      bab: Math.min(13, Math.max(1, input.bab)),
-      judul,
-      is_wajib: Boolean(input.is_wajib),
-      sifat: input.sifat ?? "Desentralisasi",
-      status_indesign: "Belum Dientri",
-      status_simdasi: "Belum Dientri",
-      pj_cek_data: input.pj_cek_data?.trim() ?? "",
-      hasil_pengecekan: "",
-      hasil_desk_fgd: "",
-      keterangan: input.keterangan?.trim() ?? "",
-    })
-    .select("*")
-    .single();
+  const sql = getDb();
+  const rows = (await sql`
+    INSERT INTO public.dda_tables (
+      year_id, opd_id, no_tabel, bab, judul, is_wajib, sifat,
+      status_indesign, status_simdasi, pj_cek_data,
+      hasil_pengecekan, hasil_desk_fgd, keterangan
+    )
+    VALUES (
+      ${input.year_id}::uuid,
+      ${input.opd_id}::uuid,
+      ${noTabel},
+      ${safeBab},
+      ${judul},
+      ${Boolean(input.is_wajib)},
+      ${safeSifat},
+      'Belum Dientri',
+      'Belum Dientri',
+      ${pj},
+      '',
+      '',
+      ${ket}
+    )
+    RETURNING *
+  `) as DbRow[];
 
-  if (error || !data) {
-    throw new Error(error?.message || "Gagal menambahkan tabel DDA baru.");
+  if (rows.length === 0) {
+    throw new Error("Gagal menambahkan tabel DDA baru.");
   }
-  return data as DdaTable;
+  return mapTable(rows[0]);
 }
 
 export async function deleteDdaTable(id: string): Promise<void> {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const idx = store.tables.findIndex((t) => t.id === id);
     if (idx === -1) throw new Error("Tabel DDA tidak ditemukan.");
@@ -730,10 +798,12 @@ export async function deleteDdaTable(id: string): Promise<void> {
     return;
   }
 
-  const supabase = await getAdminDbClient();
-  const { error } = await supabase.from("dda_tables").delete().eq("id", id);
-  if (error) {
-    throw new Error(error.message || "Gagal menghapus tabel DDA.");
+  const sql = getDb();
+  const rows = (await sql`
+    DELETE FROM public.dda_tables WHERE id = ${id}::uuid RETURNING id
+  `) as DbRow[];
+  if (rows.length === 0) {
+    throw new Error("Tabel DDA tidak ditemukan.");
   }
 }
 
@@ -752,7 +822,7 @@ export async function updateDdaTable(
     opd_id: string;
   }>
 ): Promise<DdaTable> {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const target = store.tables.find((t) => t.id === id);
     if (!target) throw new Error("Tabel DDA tidak ditemukan.");
@@ -760,18 +830,47 @@ export async function updateDdaTable(
     return target;
   }
 
-  const supabase = await getAdminDbClient();
-  const { data, error } = await supabase
-    .from("dda_tables")
-    .update(patch)
-    .eq("id", id)
-    .select("*")
-    .single();
+  const allowedKeys = [
+    "status_indesign",
+    "status_simdasi",
+    "pj_cek_data",
+    "hasil_pengecekan",
+    "hasil_desk_fgd",
+    "keterangan",
+    "is_wajib",
+    "sifat",
+    "judul",
+    "opd_id",
+  ] as const;
 
-  if (error || !data) {
-    throw new Error(error?.message || "Gagal memperbarui data tabel.");
+  const setClauses: string[] = [];
+  const params: unknown[] = [];
+
+  for (const key of allowedKeys) {
+    if (patch[key] !== undefined) {
+      params.push(patch[key]);
+      const cast = key === "opd_id" ? "::uuid" : "";
+      setClauses.push(`${key} = $${params.length}${cast}`);
+    }
   }
-  return data as DdaTable;
+
+  const sql = getDb();
+  if (setClauses.length === 0) {
+    const rows = (await sql`
+      SELECT * FROM public.dda_tables WHERE id = ${id}::uuid LIMIT 1
+    `) as DbRow[];
+    if (rows.length === 0) throw new Error("Tabel DDA tidak ditemukan.");
+    return mapTable(rows[0]);
+  }
+
+  params.push(id);
+  const queryText = `UPDATE public.dda_tables SET ${setClauses.join(", ")} WHERE id = $${params.length}::uuid RETURNING *`;
+  const rows = (await sql.query(queryText, params)) as DbRow[];
+
+  if (rows.length === 0) {
+    throw new Error("Tabel DDA tidak ditemukan.");
+  }
+  return mapTable(rows[0]);
 }
 
 export async function importMasterTables(
@@ -780,7 +879,7 @@ export async function importMasterTables(
 ): Promise<{ imported: number; createdAgencies: number }> {
   if (rows.length === 0) return { imported: 0, createdAgencies: 0 };
 
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const yearObj = store.years.find((y) => y.id === yearId);
     const suffixYear = String(yearObj?.year ?? 2026).slice(-2);
@@ -793,7 +892,8 @@ export async function importMasterTables(
         (a) => a.name.toLowerCase() === r.sumber_opd.toLowerCase()
       );
       if (!agency) {
-        const baseSlug = slugify(r.sumber_opd) || `opd-${store.agencies.length + 1}`;
+        const baseSlug =
+          slugify(r.sumber_opd) || `opd-${store.agencies.length + 1}`;
         let uniqueSlug = baseSlug;
         let idx = 1;
         while (store.agencies.some((a) => a.slug === uniqueSlug)) {
@@ -860,27 +960,28 @@ export async function importMasterTables(
     return { imported, createdAgencies };
   }
 
-  const supabase = await getAdminDbClient();
-  const { data: yearObj } = await supabase
-    .from("dda_years")
-    .select("year")
-    .eq("id", yearId)
-    .single();
-  const suffixYear = String(yearObj?.year ?? 2026).slice(-2);
+  const sql = getDb();
+  const [yearRows, existingAgencyRows] = await Promise.all([
+    sql`SELECT year FROM public.dda_years WHERE id = ${yearId}::uuid LIMIT 1` as Promise<
+      DbRow[]
+    >,
+    sql`SELECT * FROM public.opd_agencies` as Promise<DbRow[]>,
+  ]);
 
-  const { data: existingAgencies } = await supabase.from("opd_agencies").select("*");
+  const suffixYear = String(yearRows[0]?.year ?? 2026).slice(-2);
+
   const agencyByName = new Map<string, OpdAgency>();
   const usedSlugs = new Set<string>();
   const usedCodes = new Set<string>();
 
-  for (const ag of (existingAgencies ?? []) as OpdAgency[]) {
+  for (const ag of existingAgencyRows.map(mapAgency)) {
     agencyByName.set(ag.name.toLowerCase(), ag);
     usedSlugs.add(ag.slug);
     usedCodes.add(ag.access_code);
   }
 
   let createdAgencies = 0;
-  const upsertPayload = [];
+  const upsertQueries = [];
 
   for (const r of rows) {
     let agency = agencyByName.get(r.sumber_opd.toLowerCase());
@@ -899,53 +1000,61 @@ export async function importMasterTables(
       }
       usedCodes.add(code);
 
-      const { data: created, error: createErr } = await supabase
-        .from("opd_agencies")
-        .insert({
-          name: r.sumber_opd,
-          slug: uniqueSlug,
-          access_code: code,
-          pic_name: "",
-          pic_whatsapp: "",
-          is_active: true,
-        })
-        .select("*")
-        .single();
+      const insertedAgRows = (await sql`
+        INSERT INTO public.opd_agencies (name, slug, access_code, pic_name, pic_whatsapp, is_active)
+        VALUES (${r.sumber_opd}, ${uniqueSlug}, ${code}, '', '', TRUE)
+        RETURNING *
+      `) as DbRow[];
 
-      if (createErr || !created) {
-        throw new Error(createErr?.message || `Gagal membuat OPD ${r.sumber_opd}`);
+      if (insertedAgRows.length === 0) {
+        throw new Error(`Gagal membuat OPD ${r.sumber_opd}`);
       }
-      agency = created as OpdAgency;
+      agency = mapAgency(insertedAgRows[0]);
       agencyByName.set(agency.name.toLowerCase(), agency);
       createdAgencies += 1;
     }
 
-    upsertPayload.push({
-      year_id: yearId,
-      opd_id: agency.id,
-      no_tabel: r.no_tabel,
-      bab: r.bab,
-      judul: r.judul,
-      is_wajib: r.is_wajib,
-      sifat: r.sifat,
-      status_indesign: r.status_indesign,
-      status_simdasi: r.status_simdasi,
-      pj_cek_data: r.pj_cek_data,
-      hasil_pengecekan: r.hasil_pengecekan,
-      hasil_desk_fgd: r.hasil_desk_fgd,
-      keterangan: r.keterangan,
-    });
+    upsertQueries.push(sql`
+      INSERT INTO public.dda_tables (
+        year_id, opd_id, no_tabel, bab, judul, is_wajib, sifat,
+        status_indesign, status_simdasi, pj_cek_data,
+        hasil_pengecekan, hasil_desk_fgd, keterangan
+      )
+      VALUES (
+        ${yearId}::uuid,
+        ${agency.id}::uuid,
+        ${r.no_tabel},
+        ${r.bab},
+        ${r.judul},
+        ${r.is_wajib},
+        ${r.sifat},
+        ${r.status_indesign},
+        ${r.status_simdasi},
+        ${r.pj_cek_data},
+        ${r.hasil_pengecekan},
+        ${r.hasil_desk_fgd},
+        ${r.keterangan}
+      )
+      ON CONFLICT (year_id, no_tabel) DO UPDATE SET
+        opd_id = EXCLUDED.opd_id,
+        bab = EXCLUDED.bab,
+        judul = EXCLUDED.judul,
+        is_wajib = EXCLUDED.is_wajib,
+        sifat = EXCLUDED.sifat,
+        status_indesign = EXCLUDED.status_indesign,
+        status_simdasi = EXCLUDED.status_simdasi,
+        pj_cek_data = COALESCE(NULLIF(EXCLUDED.pj_cek_data, ''), public.dda_tables.pj_cek_data),
+        hasil_pengecekan = COALESCE(NULLIF(EXCLUDED.hasil_pengecekan, ''), public.dda_tables.hasil_pengecekan),
+        hasil_desk_fgd = COALESCE(NULLIF(EXCLUDED.hasil_desk_fgd, ''), public.dda_tables.hasil_desk_fgd),
+        keterangan = COALESCE(NULLIF(EXCLUDED.keterangan, ''), public.dda_tables.keterangan)
+    `);
   }
 
-  const { error: upsertErr } = await supabase
-    .from("dda_tables")
-    .upsert(upsertPayload, { onConflict: "year_id,no_tabel" });
-
-  if (upsertErr) {
-    throw new Error(upsertErr.message);
+  if (upsertQueries.length > 0) {
+    await sql.transaction(upsertQueries);
   }
 
-  return { imported: upsertPayload.length, createdAgencies };
+  return { imported: upsertQueries.length, createdAgencies };
 }
 
 export async function getComparisonContext(
@@ -953,7 +1062,7 @@ export async function getComparisonContext(
   requestedBaseYearId?: string,
   requestedTargetYearId?: string
 ) {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const years = [...store.years].sort((a, b) => a.year - b.year);
     const agencyMap = new Map(store.agencies.map((a) => [a.id, a]));
@@ -974,7 +1083,6 @@ export async function getComparisonContext(
       years[0] ??
       null;
 
-    // Katalog unik no_tabel lintas tahun
     const catalogMap = new Map<
       string,
       {
@@ -1027,12 +1135,14 @@ export async function getComparisonContext(
     const selectedEntry = catalogMap.get(selectedNoTabel) ?? null;
     const baseSubmission = selectedEntry?.baseTableId
       ? store.submissions.find(
-          (s) => s.dda_table_id === selectedEntry.baseTableId && s.is_active_version
+          (s) =>
+            s.dda_table_id === selectedEntry.baseTableId && s.is_active_version
         ) ?? null
       : null;
     const targetSubmission = selectedEntry?.targetTableId
       ? store.submissions.find(
-          (s) => s.dda_table_id === selectedEntry.targetTableId && s.is_active_version
+          (s) =>
+            s.dda_table_id === selectedEntry.targetTableId && s.is_active_version
         ) ?? null
       : null;
 
@@ -1048,14 +1158,14 @@ export async function getComparisonContext(
     };
   }
 
-  const supabase = await getAdminDbClient();
-  const [{ data: yearsData }, { data: agenciesData }] = await Promise.all([
-    supabase.from("dda_years").select("*").order("year", { ascending: true }),
-    supabase.from("opd_agencies").select("*"),
+  const sql = getDb();
+  const [yearsRows, agenciesRows] = await Promise.all([
+    sql`SELECT * FROM public.dda_years ORDER BY year ASC` as Promise<DbRow[]>,
+    sql`SELECT * FROM public.opd_agencies` as Promise<DbRow[]>,
   ]);
 
-  const years = (yearsData ?? []) as DdaYear[];
-  const agencyMap = new Map(((agenciesData ?? []) as OpdAgency[]).map((a) => [a.id, a]));
+  const years = yearsRows.map(mapYear);
+  const agencyMap = new Map(agenciesRows.map(mapAgency).map((a) => [a.id, a]));
 
   const targetYear =
     (requestedTargetYearId
@@ -1074,25 +1184,28 @@ export async function getComparisonContext(
     null;
 
   const relevantYearIds = Array.from(
-    new Set([baseYear?.id, targetYear?.id].filter((v): v is string => Boolean(v)))
+    new Set(
+      [baseYear?.id, targetYear?.id].filter((v): v is string => Boolean(v))
+    )
   );
 
-  const [{ data: tablesData }, { data: activeSubsMeta }] =
+  const [tablesRows, activeSubsRows] =
     relevantYearIds.length > 0
       ? await Promise.all([
-          supabase.from("dda_tables").select("*").in("year_id", relevantYearIds),
-          supabase
-            .from("table_submissions")
-            .select("dda_table_id")
-            .in("year_id", relevantYearIds)
-            .eq("is_active_version", true),
+          sql`
+            SELECT * FROM public.dda_tables
+            WHERE year_id = ANY(${relevantYearIds}::uuid[])
+          ` as Promise<DbRow[]>,
+          sql`
+            SELECT dda_table_id FROM public.table_submissions
+            WHERE year_id = ANY(${relevantYearIds}::uuid[])
+              AND is_active_version = TRUE
+          ` as Promise<DbRow[]>,
         ])
-      : [{ data: [] }, { data: [] }];
+      : [[], []];
 
   const subTableIdSet = new Set(
-    ((activeSubsMeta ?? []) as Array<{ dda_table_id: string }>).map(
-      (s) => s.dda_table_id
-    )
+    activeSubsRows.map((s) => String(s.dda_table_id))
   );
 
   const catalogMap = new Map<
@@ -1109,7 +1222,7 @@ export async function getComparisonContext(
     }
   >();
 
-  for (const t of (tablesData ?? []) as DdaTable[]) {
+  for (const t of tablesRows.map(mapTable)) {
     const hasSub = subTableIdSet.has(t.id);
     const existing = catalogMap.get(t.no_tabel) ?? {
       no_tabel: t.no_tabel,
@@ -1144,32 +1257,31 @@ export async function getComparisonContext(
 
   const selectedEntry = catalogMap.get(selectedNoTabel) ?? null;
 
-  let baseSubmission: TableSubmission | null = null;
-  let targetSubmission: TableSubmission | null = null;
+  const [baseSubRows, targetSubRows] = await Promise.all([
+    selectedEntry?.baseTableId
+      ? (sql`
+          SELECT * FROM public.table_submissions
+          WHERE dda_table_id = ${selectedEntry.baseTableId}::uuid
+            AND is_active_version = TRUE
+          ORDER BY uploaded_at DESC
+          LIMIT 1
+        ` as Promise<DbRow[]>)
+      : Promise.resolve([]),
+    selectedEntry?.targetTableId
+      ? (sql`
+          SELECT * FROM public.table_submissions
+          WHERE dda_table_id = ${selectedEntry.targetTableId}::uuid
+            AND is_active_version = TRUE
+          ORDER BY uploaded_at DESC
+          LIMIT 1
+        ` as Promise<DbRow[]>)
+      : Promise.resolve([]),
+  ]);
 
-  if (selectedEntry?.baseTableId) {
-    const { data } = await supabase
-      .from("table_submissions")
-      .select("*")
-      .eq("dda_table_id", selectedEntry.baseTableId)
-      .eq("is_active_version", true)
-      .order("uploaded_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    baseSubmission = (data as TableSubmission) ?? null;
-  }
-
-  if (selectedEntry?.targetTableId) {
-    const { data } = await supabase
-      .from("table_submissions")
-      .select("*")
-      .eq("dda_table_id", selectedEntry.targetTableId)
-      .eq("is_active_version", true)
-      .order("uploaded_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    targetSubmission = (data as TableSubmission) ?? null;
-  }
+  const baseSubmission =
+    baseSubRows.length > 0 ? mapSubmission(baseSubRows[0]) : null;
+  const targetSubmission =
+    targetSubRows.length > 0 ? mapSubmission(targetSubRows[0]) : null;
 
   return {
     years,
@@ -1189,7 +1301,10 @@ export async function createDdaYear(input: {
   is_active: boolean;
   copyFromYearId?: string | null;
 }): Promise<{ year: DdaYear; copiedCount: number }> {
-  if (!useSupabaseBackend()) {
+  const cleanLabel =
+    input.label || `Kabupaten Klaten Dalam Angka ${input.year}`;
+
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     if (store.years.some((y) => y.year === input.year)) {
       throw new Error(`Tahun DDA ${input.year} sudah terdaftar.`);
@@ -1200,7 +1315,7 @@ export async function createDdaYear(input: {
     const created: DdaYear = {
       id: randomUUID(),
       year: input.year,
-      label: input.label || `Kabupaten Klaten Dalam Angka ${input.year}`,
+      label: cleanLabel,
       is_active: input.is_active,
       created_at: new Date().toISOString(),
     };
@@ -1218,7 +1333,9 @@ export async function createDdaYear(input: {
           year_id: created.id,
           status_indesign: "Belum Dientri",
           status_simdasi:
-            src.status_simdasi === "Tidak Perlu" ? "Tidak Perlu" : "Belum Dientri",
+            src.status_simdasi === "Tidak Perlu"
+              ? "Tidak Perlu"
+              : "Belum Dientri",
           hasil_pengecekan: "",
           hasil_desk_fgd: "",
           keterangan: "",
@@ -1231,63 +1348,62 @@ export async function createDdaYear(input: {
     return { year: created, copiedCount };
   }
 
-  const supabase = await getAdminDbClient();
+  const sql = getDb();
+  const newYearId = randomUUID();
 
+  const txQueries = [];
   if (input.is_active) {
-    await supabase.from("dda_years").update({ is_active: false }).eq("is_active", true);
+    txQueries.push(sql`
+      UPDATE public.dda_years SET is_active = FALSE WHERE is_active = TRUE
+    `);
   }
+  txQueries.push(sql`
+    INSERT INTO public.dda_years (id, year, label, is_active)
+    VALUES (${newYearId}::uuid, ${input.year}, ${cleanLabel}, ${input.is_active})
+    RETURNING *
+  `);
 
-  const { data: created, error } = await supabase
-    .from("dda_years")
-    .insert({
-      year: input.year,
-      label: input.label || `Kabupaten Klaten Dalam Angka ${input.year}`,
-      is_active: input.is_active,
-    })
-    .select("*")
-    .single();
-
-  if (error || !created) {
-    throw new Error(error?.message || "Gagal menambah tahun DDA baru.");
+  const txResults = (await sql.transaction(txQueries)) as DbRow[][];
+  const createdRow = txResults[txResults.length - 1]?.[0];
+  if (!createdRow) {
+    throw new Error("Gagal menambah tahun DDA baru.");
   }
+  const created = mapYear(createdRow);
 
   let copiedCount = 0;
   if (input.copyFromYearId) {
-    const { data: srcTables } = await supabase
-      .from("dda_tables")
-      .select("*")
-      .eq("year_id", input.copyFromYearId);
-
-    const cloned = ((srcTables ?? []) as DdaTable[]).map((src) => ({
-      year_id: created.id,
-      opd_id: src.opd_id,
-      no_tabel: src.no_tabel,
-      bab: src.bab,
-      judul: src.judul,
-      is_wajib: src.is_wajib,
-      sifat: src.sifat,
-      status_indesign: "Belum Dientri" as IndesignStatus,
-      status_simdasi: (src.status_simdasi === "Tidak Perlu"
-        ? "Tidak Perlu"
-        : "Belum Dientri") as SimdasiStatus,
-      pj_cek_data: src.pj_cek_data,
-      hasil_pengecekan: "",
-      hasil_desk_fgd: "",
-      keterangan: "",
-    }));
-
-    if (cloned.length > 0) {
-      const { error: cloneErr } = await supabase.from("dda_tables").insert(cloned);
-      if (cloneErr) throw new Error(cloneErr.message);
-      copiedCount = cloned.length;
-    }
+    const copiedRows = (await sql`
+      INSERT INTO public.dda_tables (
+        year_id, opd_id, no_tabel, bab, judul, is_wajib, sifat,
+        status_indesign, status_simdasi, pj_cek_data,
+        hasil_pengecekan, hasil_desk_fgd, keterangan
+      )
+      SELECT
+        ${created.id}::uuid,
+        opd_id,
+        no_tabel,
+        bab,
+        judul,
+        is_wajib,
+        sifat,
+        'Belum Dientri',
+        CASE WHEN status_simdasi = 'Tidak Perlu' THEN 'Tidak Perlu' ELSE 'Belum Dientri' END,
+        pj_cek_data,
+        '',
+        '',
+        ''
+      FROM public.dda_tables
+      WHERE year_id = ${input.copyFromYearId}::uuid
+      RETURNING id
+    `) as DbRow[];
+    copiedCount = copiedRows.length;
   }
 
-  return { year: created as DdaYear, copiedCount };
+  return { year: created, copiedCount };
 }
 
 export async function setActiveDdaYear(id: string): Promise<DdaYear> {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const target = store.years.find((y) => y.id === id);
     if (!target) throw new Error("Tahun DDA tidak ditemukan.");
@@ -1295,17 +1411,15 @@ export async function setActiveDdaYear(id: string): Promise<DdaYear> {
     return target;
   }
 
-  const supabase = await getAdminDbClient();
-  await supabase.from("dda_years").update({ is_active: false }).eq("is_active", true);
-  const { data, error } = await supabase
-    .from("dda_years")
-    .update({ is_active: true })
-    .eq("id", id)
-    .select("*")
-    .single();
+  const sql = getDb();
+  const results = (await sql.transaction([
+    sql`UPDATE public.dda_years SET is_active = FALSE WHERE is_active = TRUE`,
+    sql`UPDATE public.dda_years SET is_active = TRUE WHERE id = ${id}::uuid RETURNING *`,
+  ])) as DbRow[][];
 
-  if (error || !data) throw new Error(error?.message || "Gagal mengaktifkan tahun.");
-  return data as DdaYear;
+  const row = results[1]?.[0];
+  if (!row) throw new Error("Tahun DDA tidak ditemukan.");
+  return mapYear(row);
 }
 
 export async function createOpdAgency(input: {
@@ -1320,9 +1434,13 @@ export async function createOpdAgency(input: {
   const baseSlug = slugify(cleanName) || `opd-${Date.now()}`;
   const requestedCode = input.access_code?.trim().toUpperCase() || "";
 
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
-    if (store.agencies.some((a) => a.name.toLowerCase() === cleanName.toLowerCase())) {
+    if (
+      store.agencies.some(
+        (a) => a.name.toLowerCase() === cleanName.toLowerCase()
+      )
+    ) {
       throw new Error("Nama dinas/OPD sudah terdaftar.");
     }
     let uniqueSlug = baseSlug;
@@ -1348,18 +1466,12 @@ export async function createOpdAgency(input: {
     return created;
   }
 
-  const supabase = await getAdminDbClient();
-  const { data: existingList } = await supabase
-    .from("opd_agencies")
-    .select("slug, access_code");
-  const slugSet = new Set(
-    ((existingList ?? []) as Array<{ slug: string }>).map((x) => x.slug)
-  );
-  const codeSet = new Set(
-    ((existingList ?? []) as Array<{ access_code: string }>).map(
-      (x) => x.access_code
-    )
-  );
+  const sql = getDb();
+  const existingRows = (await sql`
+    SELECT slug, access_code FROM public.opd_agencies
+  `) as DbRow[];
+  const slugSet = new Set(existingRows.map((x) => String(x.slug)));
+  const codeSet = new Set(existingRows.map((x) => String(x.access_code)));
 
   let uniqueSlug = baseSlug;
   let idx = 1;
@@ -1373,21 +1485,21 @@ export async function createOpdAgency(input: {
     }
   }
 
-  const { data, error } = await supabase
-    .from("opd_agencies")
-    .insert({
-      name: cleanName,
-      slug: uniqueSlug,
-      access_code: code,
-      pic_name: input.pic_name?.trim() ?? "",
-      pic_whatsapp: input.pic_whatsapp?.trim() ?? "",
-      is_active: true,
-    })
-    .select("*")
-    .single();
+  const rows = (await sql`
+    INSERT INTO public.opd_agencies (name, slug, access_code, pic_name, pic_whatsapp, is_active)
+    VALUES (
+      ${cleanName},
+      ${uniqueSlug},
+      ${code},
+      ${input.pic_name?.trim() ?? ""},
+      ${input.pic_whatsapp?.trim() ?? ""},
+      TRUE
+    )
+    RETURNING *
+  `) as DbRow[];
 
-  if (error || !data) throw new Error(error?.message || "Gagal menambah dinas/OPD.");
-  return data as OpdAgency;
+  if (rows.length === 0) throw new Error("Gagal menambah dinas/OPD.");
+  return mapAgency(rows[0]);
 }
 
 export async function updateOpdAgency(
@@ -1401,7 +1513,7 @@ export async function updateOpdAgency(
   }>,
   regenerateCode = false
 ): Promise<OpdAgency> {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const ag = store.agencies.find((a) => a.id === id);
     if (!ag) throw new Error("Dinas/OPD tidak ditemukan.");
@@ -1416,27 +1528,56 @@ export async function updateOpdAgency(
     return ag;
   }
 
-  const supabase = await getAdminDbClient();
-  const updateBody: Record<string, unknown> = { ...patch };
+  const sql = getDb();
+  const nextPatch: Record<string, unknown> = { ...patch };
 
   if (regenerateCode) {
-    const { data: current } = await supabase
-      .from("opd_agencies")
-      .select("name")
-      .eq("id", id)
-      .single();
-    updateBody.access_code = generateAccessCode(current?.name ?? "OPD");
+    const [curRows, allCodesRows] = await Promise.all([
+      sql`SELECT name FROM public.opd_agencies WHERE id = ${id}::uuid LIMIT 1` as Promise<
+        DbRow[]
+      >,
+      sql`SELECT access_code FROM public.opd_agencies` as Promise<DbRow[]>,
+    ]);
+    const codeSet = new Set(allCodesRows.map((x) => String(x.access_code)));
+    const baseName = String(curRows[0]?.name ?? "OPD");
+    let nextCode = generateAccessCode(baseName);
+    while (codeSet.has(nextCode)) {
+      nextCode = generateAccessCode(baseName);
+    }
+    nextPatch.access_code = nextCode;
   }
 
-  const { data, error } = await supabase
-    .from("opd_agencies")
-    .update(updateBody)
-    .eq("id", id)
-    .select("*")
-    .single();
+  const allowedKeys = [
+    "name",
+    "pic_name",
+    "pic_whatsapp",
+    "is_active",
+    "access_code",
+  ] as const;
+  const setClauses: string[] = [];
+  const params: unknown[] = [];
 
-  if (error || !data) throw new Error(error?.message || "Gagal memperbarui data OPD.");
-  return data as OpdAgency;
+  for (const key of allowedKeys) {
+    if (nextPatch[key] !== undefined) {
+      params.push(nextPatch[key]);
+      setClauses.push(`${key} = $${params.length}`);
+    }
+  }
+
+  if (setClauses.length === 0) {
+    const rows = (await sql`
+      SELECT * FROM public.opd_agencies WHERE id = ${id}::uuid LIMIT 1
+    `) as DbRow[];
+    if (rows.length === 0) throw new Error("Dinas/OPD tidak ditemukan.");
+    return mapAgency(rows[0]);
+  }
+
+  params.push(id);
+  const queryText = `UPDATE public.opd_agencies SET ${setClauses.join(", ")} WHERE id = $${params.length}::uuid RETURNING *`;
+  const rows = (await sql.query(queryText, params)) as DbRow[];
+
+  if (rows.length === 0) throw new Error("Dinas/OPD tidak ditemukan.");
+  return mapAgency(rows[0]);
 }
 
 export async function getTableMetaById(tableId: string): Promise<{
@@ -1444,7 +1585,7 @@ export async function getTableMetaById(tableId: string): Promise<{
   agency: OpdAgency;
   year: DdaYear;
 } | null> {
-  if (!useSupabaseBackend()) {
+  if (!useNeonBackend()) {
     const store = getDemoStore();
     const table = store.tables.find((t) => t.id === tableId);
     if (!table) return null;
@@ -1454,23 +1595,26 @@ export async function getTableMetaById(tableId: string): Promise<{
     return { table, agency, year };
   }
 
-  const supabase = await getAdminDbClient();
-  const { data: table } = await supabase
-    .from("dda_tables")
-    .select("*")
-    .eq("id", tableId)
-    .maybeSingle();
-  if (!table) return null;
+  const sql = getDb();
+  const tableRows = (await sql`
+    SELECT * FROM public.dda_tables WHERE id = ${tableId}::uuid LIMIT 1
+  `) as DbRow[];
+  if (tableRows.length === 0) return null;
+  const table = mapTable(tableRows[0]);
 
-  const [{ data: agency }, { data: year }] = await Promise.all([
-    supabase.from("opd_agencies").select("*").eq("id", table.opd_id).maybeSingle(),
-    supabase.from("dda_years").select("*").eq("id", table.year_id).maybeSingle(),
+  const [agencyRows, yearRows] = await Promise.all([
+    sql`SELECT * FROM public.opd_agencies WHERE id = ${table.opd_id}::uuid LIMIT 1` as Promise<
+      DbRow[]
+    >,
+    sql`SELECT * FROM public.dda_years WHERE id = ${table.year_id}::uuid LIMIT 1` as Promise<
+      DbRow[]
+    >,
   ]);
 
-  if (!agency || !year) return null;
+  if (agencyRows.length === 0 || yearRows.length === 0) return null;
   return {
-    table: table as DdaTable,
-    agency: agency as OpdAgency,
-    year: year as DdaYear,
+    table,
+    agency: mapAgency(agencyRows[0]),
+    year: mapYear(yearRows[0]),
   };
 }

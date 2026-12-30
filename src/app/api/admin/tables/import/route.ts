@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { importMasterTables } from "@/lib/repository";
-import { requireAdminSession } from "@/lib/supabase/server";
+import { requireAdminSession } from "@/lib/auth";
 import type { MasterImportRow } from "@/types/dda";
 
 export async function POST(request: Request) {

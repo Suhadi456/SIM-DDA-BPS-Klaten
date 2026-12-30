@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { DEMO_ADMIN_COOKIE, isSupabaseConfigured } from "@/lib/supabase/config";
+import { DEMO_ADMIN_COOKIE, isDatabaseConfigured } from "@/lib/session";
 
 export async function POST(request: Request) {
-  if (isSupabaseConfigured()) {
+  if (isDatabaseConfigured()) {
     return NextResponse.json(
       {
         error:
-          "Mode Demo Lokal dinonaktifkan karena koneksi Supabase sudah aktif. Gunakan login Supabase Auth.",
+          "Mode Demo Lokal dinonaktifkan karena koneksi Neon PostgreSQL sudah aktif. Gunakan login Admin IPDS.",
       },
       { status: 403 }
     );

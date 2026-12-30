@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { updateOpdAgency } from "@/lib/repository";
-import { requireAdminSession } from "@/lib/supabase/server";
+import { requireAdminSession } from "@/lib/auth";
 
 export async function PATCH(
   request: Request,

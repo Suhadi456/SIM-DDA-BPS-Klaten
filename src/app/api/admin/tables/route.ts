@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createDdaTable } from "@/lib/repository";
-import { requireAdminSession } from "@/lib/supabase/server";
+import { requireAdminSession } from "@/lib/auth";
 import type { TableSifat } from "@/types/dda";
 
 export async function POST(request: Request) {
